@@ -28,8 +28,8 @@ github.com/rogpeppe/go-internal v1.9.0 h1:73kH8U+JUqXU8lRuOHeVHaa/SZPifC7BkcraZV
 github.com/rogpeppe/go-internal v1.9.0/go.mod h1:WtVeX8xhTBvf0smdhujwtBcq4Qrzq/fJaraNFVN+nFs=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/xtaci/kcp-go/v5 v5.7.10 h1:eHwvg2GWOB4pE/P5Q7CYRMOS2bO3xUDz1XJoOUxUz5I=
-github.com/xtaci/kcp-go/v5 v5.7.10/go.mod h1:BBaPbqNx7Ncx16+OIj5tIYLf1GW6U2B4uSIOEcO3Cfc=
+github.com/xtaci/kcp-go/v5 v5.7.11 h1:E1vsD5bHxnTK4ywqS0GZbp2rh6jdZnYHSoZ7ZgPRBsc=
+github.com/xtaci/kcp-go/v5 v5.7.11/go.mod h1:BBaPbqNx7Ncx16+OIj5tIYLf1GW6U2B4uSIOEcO3Cfc=
 github.com/xtaci/lossyconn v1.1.1 h1:VpQcz358ck3I51bmgmT6d8RO55yDJm4tj60YycbB0ew=
 github.com/xtaci/lossyconn v1.1.1/go.mod h1:HpMP7DB2CyokmAh4lp0EQnnWhmycP/TvwBGzvuie+H0=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=

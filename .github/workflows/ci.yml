@@ -1,0 +1,156 @@
+# Copyright (c) 2025-2026 BlackShield LDA
+# SPDX-License-Identifier: Apache-2.0
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only token: nothing here pushes, comments or publishes.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          # Latest 1.26 patch, not whatever the runner cached: standard-library
+          # security fixes land in patch releases (govulncheck below).
+          check-latest: true
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Verify formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      # The module must build for every controller OS and for 32-bit ARM,
+      # tests included (vet type-checks them); the Windows build also links the
+      # examples, so a Unix-only syscall cannot slip in unnoticed.
+      - name: Cross-build for Windows, macOS and ARM
+        run: |
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./examples/client ./examples/server
+          CGO_ENABLED=0 GOOS=darwin go vet ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go vet ./...
+
+      - name: Staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.1 # 2026.2.1
+          staticcheck ./...
+
+      - name: Test (race)
+        run: go test -race ./...
+
+      # Tests that need binaries from other repositories skip here and say so:
+      # the differential and sequence fuzz targets (sn_oracle, sn_state_fuzz)
+      # and the C<->Go / firmware interop tests (TestCDeviceGoClientInterop,
+      # TestGoDeviceCClientInterop, TestFirmwarePingInterop, which take sn_host,
+      # sn_client_host and the firmware host via SN_HOST_BIN, SN_CLIENT_HOST_BIN
+      # and SLED_HOST_BIN). They run in libshieldnet's and the firmware's own
+      # workflows. This step lists each skip and its reason so a green run does
+      # not imply they executed.
+      - name: Report tests that did not run
+        run: |
+          go test ./v1/ -run 'Fuzz|Interop' -v 2>&1 \
+            | grep -E -B1 '^\s*--- SKIP' || true
+
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          # Latest 1.26 patch, not whatever the runner cached: standard-library
+          # security fixes land in patch releases (govulncheck below).
+          check-latest: true
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+      - name: Run govulncheck
+        run: govulncheck ./...
+
+  # The module's tests on a real Windows host. CI is set by GitHub, so the
+  # sledclient tests that need a LAN address fail instead of skipping
+  # (sledclienttest.SkipOrFail). Other tests skip with plain t.Skip; the last
+  # step fails on any skip, of a test or a subtest, that is not listed here, and
+  # on any test in "required" not passing: a green run means that no test outside
+  # the lists skipped and that every required test passed.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./... 2>&1 | tee test.log
+      - name: Every skip is expected, and the Windows tests ran
+        shell: bash
+        run: |
+          set -eu
+          # Need binaries, a checkout or hardware from elsewhere (as in the test job).
+          allowed="FuzzClientStateMachine FuzzCommandParsers FuzzDeviceStateMachine
+            FuzzDifferentialClassify FuzzDifferentialClientReceive TestAppLayerOverInterop
+            TestBenchAdmission TestBenchRTT TestBenchThroughput TestBoardConfigTuning
+            TestCDeviceGoClientInterop TestCoreKindsMatchSpec TestFirmwarePingInterop
+            TestFixtureMatchesSpec TestGoDeviceCClientInterop TestLedVisual TestSetFPSLive
+            TestVectorsMatchSpecRepo TestWifiBandwidth TestWifiRTT"
+          # Not possible on Windows by design (raw ICMP; the Linux-only drain).
+          allowed="$allowed TestSpoofedICMPDoesNotBreakClientWrites
+            TestTransport10DrainSkipsICMP TestTransport10DrainDatagramBound"
+          # Needs a second multicast interface, which a hosted runner lacks.
+          allowed="$allowed TestQuerySkipsOtherInterface"
+          # Skips wherever the system does not tell a datagram's interface, as
+          # Windows does not (tellArrival returns false, arrival_windows.go).
+          allowed="$allowed TestSocketsStart"
+          # hashicorp/mdns's responder turns multicast loopback off, which Windows
+          # applies to receiving: it does not hear this host's questions.
+          allowed="$allowed TestDiscoverAllWithCustomServiceRoundTrip"
+          # Timing escape hatches: allowed, but each one is reported.
+          timing="TestClientCloseLetsEndSessionFinish TestDropPrimaryOverlap
+            TestEndSessionFlushHoldsNoLock TestPromotionDoesNotFlush
+            TestServerCloseLetsDropPrimaryFinish TestServerCloseSharesTheFlush
+            TestTeardownBounded TestTeardownWritesTheQueue
+            TestPromotedSessionCarriesAllFourKeys TestGoServerAppLayerRoundTrip"
+          required="TestArrivalOf TestArrivalTold
+            TestQueryOnLoopback TestQueryLeavesNothingBehind
+            TestSocketsReadOtherInterface TestOpenSocketsOnInterface TestLocalSubnets
+            TestIssue3AddrFamiliesOfLoopback TestIssue6Claim2AdmitAfterOversizedDatagram
+            TestIssue6ServeDoesNotOvertakeClose TestClientEnforcesSourceRejection"
+          fail=0
+          for t in $(sed -n 's/^ *--- SKIP: \([A-Za-z0-9_]*\)[/ ].*/\1/p' test.log | sort -u); do
+            case " $(echo $allowed) " in *" $t "*) continue ;; esac
+            case " $(echo $timing) " in *" $t "*) echo "::warning::$t skipped (timing)"; continue ;; esac
+            echo "::error::$t skipped on Windows"; fail=1
+          done
+          for t in $required; do
+            grep -q "^--- PASS: $t " test.log || { echo "::error::$t did not pass"; fail=1; }
+          done
+          echo "top-level results: $(grep -cE '^--- (PASS|FAIL|SKIP): ' test.log)" \
+            "(PASS $(grep -c '^--- PASS: ' test.log), SKIP $(grep -c '^--- SKIP: ' test.log))"
+          exit $fail

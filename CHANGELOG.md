@@ -4,6 +4,28 @@ All notable changes to **goshieldnet** from 1.2.0 on are documented here. The fo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `discovery.DiscoverAll`, and `DiscoverAllWith` without `Options.Services`, find
+  the devices of every family, as spec/application.md section 8 now has them
+  announce `_sled_<family>._udp`: they enumerate the service types on each
+  interface (RFC 6763 section 9) and browse every `_sled_<family>._udp` heard,
+  the family 1 to 10 letters and digits in any letter case, such as the ESP32-S3
+  board's `_sled_s3._udp`, which they did not find before. A type is browsed on
+  the interface it was heard on, for the rest of the timeout, unless less than
+  100 ms are left; at most 16 types beyond `ServiceTypes` are browsed, the first
+  heard. An enumeration answer is taken as a device's answer is. `Found.Service`
+  is such a type in lower case.
+
+### Changed
+
+- `discovery.ServiceTypes` keeps its value and is now the list browsed whether
+  or not it is enumerated, for devices that do not answer the enumeration.
+  `Options.Services` still browses exactly the types named, and enumerates
+  nothing.
+
 ## [1.2.0] - 2026-12-02
 
 ### Security
@@ -264,4 +286,5 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SHIELDNET_KDEV_FILE` was always refused as readable by group/other. Windows
   has no such mode bits, so its access is no longer checked there.
 
+[Unreleased]: https://github.com/shieldled/goshieldnet/compare/v1.2.0...HEAD
 [1.2.0]: https://github.com/shieldled/goshieldnet/releases/tag/v1.2.0

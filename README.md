@@ -267,10 +267,14 @@ when the context is cancelled.
 `discovery.DiscoverAll` lists devices with an IPv4 address;
 `discovery.DiscoverAllWith(timeout, discovery.Options{IPv6: true})` also lists
 IPv6-only ones (a link-local `Found.Host` carries its `%zone`).
-Both browse `discovery.ServiceTypes` (`_sled_x1._udp`, `_sled_l1._udp`,
-`_sled_s1._udp`); a device of your own that announces another type is found with
+Both find the devices of every family, as `_sled_<family>._udp`: they enumerate
+the service types on the link (DNS-SD, RFC 6763 section 9) and browse each
+`_sled_<family>._udp` heard, such as the ESP32-S3 board's `_sled_s3._udp`, at
+most 16 of them, and also browse `discovery.ServiceTypes` (`_sled_x1._udp`,
+`_sled_l1._udp`, `_sled_s1._udp`) for devices that do not answer the
+enumeration. A device of your own that announces another type is found with
 `discovery.Options{Services: []string{"_acme-led._udp"}}`, which browses exactly
-the types named. With a timeout above 1 s the question is repeated, for a
+the types named and enumerates nothing. With a timeout above 1 s the question is repeated, for a
 device that missed the first one; 2 s or more leaves it time to answer.
 
 Discovery's answers arrive as unicast to an ephemeral port, and to a repeated

@@ -1,7 +1,9 @@
 // Copyright (c) 2025-2026 BlackShield LDA
 // SPDX-License-Identifier: Apache-2.0
 
-// Package discovery finds sled devices on the local network over mDNS.
+// Package discovery finds sled devices on the local network over mDNS, by the service
+// types they announce, "_sled_<family>._udp" (spec/application.md section 8): those
+// enumerated on the link, and ServiceTypes.
 //
 // Answers arrive as unicast to an ephemeral port, and to a repeated question also
 // by multicast, so a stateful host firewall that allows mDNS only by destination
@@ -57,12 +59,27 @@ import (
 	"github.com/shieldled/goshieldnet/sledclient"
 )
 
-// ServiceTypes are the mDNS service types sled devices advertise, and the ones
-// DiscoverAll browses. _sled_x1._udp is reserved by spec/application.md section 8;
-// it is browsed for this project's host agents, which advertise it. To browse
-// other types, such as a custom device's own, set Options.Services rather than
-// changing this variable.
+// ServiceTypes are the mDNS service types DiscoverAll browses whether or not they
+// are enumerated on the link, for devices that do not answer service type
+// enumeration. Sled devices advertise "_sled_<family>._udp" (spec/application.md
+// section 8), and DiscoverAll finds the other families by enumeration.
+// _sled_l1._udp and _sled_s1._udp are those the spec has a controller browse
+// regardless. _sled_x1._udp, which earlier revisions of that section reserved, is
+// browsed for this project's host agents, which advertise it. To browse other types, such as a
+// custom device's own, set Options.Services rather than changing this variable.
 var ServiceTypes = []string{"_sled_x1._udp", "_sled_l1._udp", "_sled_s1._udp"}
+
+// enumService is the service type whose browse enumerates the types on the link (RFC
+// 6763 section 9).
+const enumService = "_services._dns-sd._udp"
+
+// maxEnumerated is how many service types learnt by enumeration one discovery browses,
+// beyond ServiceTypes: the first heard, on any interface.
+const maxEnumerated = 16
+
+// minBrowse is the least time left in which a service type learnt by enumeration is
+// still browsed.
+const minBrowse = 100 * time.Millisecond
 
 // ErrBadService is returned, wrapped, by DiscoverAllWith for an Options.Services
 // entry that is not of the form "_<name>._udp".
@@ -84,14 +101,25 @@ type Found struct {
 // Addr is Host and Port as host:port.
 func (f Found) Addr() string { return net.JoinHostPort(f.Host, strconv.Itoa(f.Port)) }
 
-// DiscoverAll browses every ServiceTypes entry on every usable interface for
-// the whole timeout, one second when it is 0, and returns each unique device (by
+// DiscoverAll browses the sled service types on every usable interface within the
+// timeout, one second when it is 0, and returns each unique device (by
 // service+instance, in any letter case). The question is sent at once, and again
 // after 1 s, 3 s, 7 s and so on within the timeout, so a timeout of 2 s or more
 // gives a device that missed the first one another chance, and one that a host
 // announcing many left out of its first answer.
 // Order is per service and per interface, not global arrival order, with what is less
 // certain to come from the link after the rest.
+//
+// The types browsed are every ServiceTypes entry, for the whole timeout, and those
+// enumerated on each interface (RFC 6763 section 9, a PTR question for
+// _services._dns-sd._udp.local, asked and repeated as a browse is) that are
+// "_sled_<family>._udp", the family 1 to 10 letters and digits, in any letter case.
+// Such a type is browsed on the interface it was enumerated on, from when it is heard
+// to the end of the timeout, unless less than 100 ms are left; Found.Service is then
+// the type in lower case. An enumeration answer is taken as a device's is, and at most
+// 16 types beyond ServiceTypes are browsed, the first heard: anyone whose answers are
+// taken can enumerate 16 types of their own, and a type enumerated after them is not
+// browsed.
 //
 // If at least one query succeeded, the merged results are returned with a nil
 // error; the error is non-nil only when every query failed.
@@ -112,7 +140,8 @@ type Options struct {
 	IPv6 bool
 
 	// Services, when not empty, are the mDNS service types to browse instead of
-	// ServiceTypes, such as a custom device's own: each "_<name>._udp" without
+	// ServiceTypes and the types enumerated, such as a custom device's own; then
+	// nothing is enumerated. Each is "_<name>._udp" without
 	// ".local", the name 1 to 15 letters, digits, '-' or '_'. Found.Service is
 	// the entry a device was found under. A malformed entry makes DiscoverAllWith
 	// return an error wrapping ErrBadService before anything is sent.
@@ -125,7 +154,7 @@ func DiscoverAllWith(timeout time.Duration, opts Options) ([]Found, error) {
 }
 
 // queryFunc makes one mDNS query, as mdns.QueryContext does; the Info of an entry is one
-// of rankInfo.
+// of rankInfo. For enumService it enumerates service types, as browse does.
 type queryFunc func(context.Context, *mdns.QueryParam) error
 
 // discover is DiscoverAllWith on ifaces (the system's default when empty), with
@@ -135,6 +164,10 @@ func discover(timeout time.Duration, opts Options, ifaces []net.Interface, famil
 	if err != nil {
 		return nil, err
 	}
+	if timeout == 0 {
+		timeout = time.Second
+	}
+	start := time.Now()
 
 	var (
 		mu    sync.Mutex
@@ -143,7 +176,7 @@ func discover(timeout time.Duration, opts Options, ifaces []net.Interface, famil
 		errs  []error
 		ok    bool
 	)
-	query := func(service string, iface *net.Interface) {
+	query := func(service string, iface *net.Interface, timeout time.Duration) {
 		defer wg.Done()
 		answers := queryFamilies(iface, opts.IPv6, families, func(v4, v6 bool) answer {
 			return ask(do, service, iface, timeout, v4, v6)
@@ -163,16 +196,51 @@ func discover(timeout time.Duration, opts Options, ifaces []net.Interface, famil
 		}
 	}
 
-	for _, service := range services {
-		if len(ifaces) == 0 {
-			wg.Add(1)
-			go query(service, nil)
-			continue
+	targets := []*net.Interface{nil}
+	if len(ifaces) > 0 {
+		targets = nil
+		for i := range ifaces {
+			targets = append(targets, &ifaces[i])
 		}
-		for _, iface := range ifaces {
-			iface := iface
+	}
+	for _, service := range services {
+		for _, iface := range targets {
 			wg.Add(1)
-			go query(service, &iface)
+			go query(service, iface, timeout)
+		}
+	}
+
+	// Enumeration, without Options.Services: each sled type learnt on an interface is
+	// browsed there for the time left. Its errors are those of the browses.
+	if len(opts.Services) == 0 {
+		learnt := map[string]bool{}      // the types beyond services
+		browsed := map[enumerated]bool{} // and where
+		learn := func(service string, iface *net.Interface) {
+			mu.Lock()
+			defer mu.Unlock()
+			at := enumerated{service, 0}
+			if iface != nil {
+				at.iface = iface.Index
+			}
+			left := timeout - time.Since(start)
+			if browsed[at] || left < minBrowse || slices.ContainsFunc(services, func(s string) bool { return strings.EqualFold(s, service) }) ||
+				!learnt[service] && len(learnt) == maxEnumerated {
+				return
+			}
+			learnt[service], browsed[at] = true, true
+			wg.Add(1)
+			go query(service, iface, left)
+		}
+		for _, iface := range targets {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				queryFamilies(iface, opts.IPv6, families, func(v4, v6 bool) answer {
+					return answer{err: run(do, enumService, iface, timeout, v4, v6, func(e *mdns.ServiceEntry) {
+						learn(e.Name, iface)
+					})}
+				})
+			}()
 		}
 	}
 	wg.Wait()
@@ -190,6 +258,13 @@ func discover(timeout time.Duration, opts Options, ifaces []net.Interface, famil
 		}
 	}
 	return out, nil
+}
+
+// enumerated is a service type learnt by enumeration on the interface of an index, 0
+// for the system's default.
+type enumerated struct {
+	service string
+	iface   int
 }
 
 // serviceEntry is an entry heard by a query for service.
@@ -232,16 +307,24 @@ func queryFamilies(iface *net.Interface, ipv6 bool, families func(*net.Interface
 // ask queries service on iface over the families given, for the whole timeout
 // unless it fails.
 func ask(do queryFunc, service string, iface *net.Interface, timeout time.Duration, v4, v6 bool) answer {
+	// The entries are used only once the query has returned.
+	var entries []*mdns.ServiceEntry
+	err := run(do, service, iface, timeout, v4, v6, func(e *mdns.ServiceEntry) {
+		entries = append(entries, e)
+	})
+	return answer{entries, err}
+}
+
+// run is ask, with each entry handed to each as it comes, from one goroutine.
+func run(do queryFunc, service string, iface *net.Interface, timeout time.Duration, v4, v6 bool, each func(*mdns.ServiceEntry)) error {
 	ch := make(chan *mdns.ServiceEntry, 32)
 
-	// The entries are used only once the query has returned. Draining ends with
-	// ch and never early, so a query may block on it.
-	var entries []*mdns.ServiceEntry
+	// Draining ends with ch and never early, so a query may block on it.
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
 		for e := range ch {
-			entries = append(entries, e)
+			each(e)
 		}
 	}()
 
@@ -256,11 +339,11 @@ func ask(do queryFunc, service string, iface *net.Interface, timeout time.Durati
 	err := do(context.Background(), params)
 	close(ch)
 	<-drained
-	return answer{entries, err}
+	return err
 }
 
-// servicesFor returns the service types opts browses: opts.Services when it is
-// not empty, each checked by validService, else ServiceTypes.
+// servicesFor returns the service types opts browses for the whole timeout:
+// opts.Services when it is not empty, each checked by validService, else ServiceTypes.
 func servicesFor(opts Options) ([]string, error) {
 	if len(opts.Services) == 0 {
 		return ServiceTypes, nil

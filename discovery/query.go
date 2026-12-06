@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,6 +70,10 @@ type packet struct {
 // unicast-response bit, if wanted, and without it: hashicorp/mdns repeats the ID only of
 // one with it, and a responder that does not know the bit answers only one without. What
 // is less certain to come from the link is kept apart, by rank: see entries.
+//
+// When p.Service is enumService, browse enumerates service types instead: it hands
+// each sled type heard (sledTypes) to p.Entries at once, as an entry whose Name is the
+// type, and at most maxEnumerated of them, each once.
 func browse(p *mdns.QueryParam, send sendFunc, in <-chan packet) error {
 	q := new(dns.Msg)
 	q.SetQuestion(p.Service+"."+p.Domain+".", dns.TypePTR)
@@ -108,12 +113,24 @@ func browse(p *mdns.QueryParam, send sendFunc, in <-chan packet) error {
 	defer again.Stop()
 	service := p.Service + "." + p.Domain + "."
 	heard := newRanks(service)
+	enumerating := p.Service == enumService
+	told := map[string]bool{}
 	for {
 		select {
 		case pkt := <-in:
 			answers := pkt.own && binary.BigEndian.Uint16(pkt.msg) == id
-			if rank, ok := rankOf(pkt.from, answers); ok {
+			rank, ok := rankOf(pkt.from, answers)
+			switch {
+			case !ok:
+			case !enumerating:
 				heard[rank].add(pkt)
+			case len(told) < maxEnumerated:
+				for _, t := range sledTypes(pkt.msg) {
+					if !told[t] && len(told) < maxEnumerated {
+						told[t] = true
+						p.Entries <- &mdns.ServiceEntry{Name: t, Info: rankInfo[rank]}
+					}
+				}
 			}
 		case <-again.C:
 			// The first question was sent: what it brought is kept.
@@ -129,6 +146,68 @@ func browse(p *mdns.QueryParam, send sendFunc, in <-chan packet) error {
 			return nil
 		}
 	}
+}
+
+// enumName is the name whose PTR records enumerate service types (RFC 6763 section 9).
+const enumName = enumService + ".local."
+
+// sledTypes returns the sled service types that msg, a response, enumerates: the
+// targets of its PTR records of enumName that sledType takes, each once, in order, and
+// at most maxEnumerated. Of the records, those within maxRead octets, as records.add
+// counts them, are read.
+func sledTypes(msg []byte) []string {
+	var out []string
+	read := 0
+	eachRecord(msg, func(rr rawRR) {
+		if rr.rrtype != dns.TypePTR || read > maxRead || len(out) == maxEnumerated {
+			return
+		}
+		name, key := rr.name()
+		read += readSize + len(name)
+		if key != enumName {
+			if key == "" {
+				read += badSize
+			}
+			return
+		}
+		ptr, ok := rr.unpack(name).(*dns.PTR)
+		if !ok {
+			read += badSize
+			return
+		}
+		read += len(ptr.Ptr)
+		if t, ok := sledType(ptr.Ptr); ok && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	})
+	return out
+}
+
+// sledType returns the service type that name, the DNS name of one in presentation
+// form, is of, in lower case and without ".local.", when it is validService and of the
+// form "_sled_<family>._udp", the family 1 to 10 letters and digits, in any letter case;
+// ok is false for any other name.
+func sledType(name string) (service string, ok bool) {
+	const domain = ".local."
+	if len(name) <= len(domain) || !strings.EqualFold(name[len(name)-len(domain):], domain) {
+		return "", false
+	}
+	service = name[:len(name)-len(domain)]
+	if !validService(service) {
+		return "", false
+	}
+	service = strings.ToLower(service) // ASCII alone, as validService has it
+	family, prefixed := strings.CutPrefix(service, "_sled_")
+	family, _ = strings.CutSuffix(family, "._udp")
+	if !prefixed || len(family) < 1 || len(family) > 10 {
+		return "", false
+	}
+	for i := 0; i < len(family); i++ {
+		if c := family[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return "", false
+		}
+	}
+	return service, true
 }
 
 // maxHeld is how much records hold of each kind, in octets as they are counted here:

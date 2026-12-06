@@ -4,7 +4,7 @@ All notable changes to **goshieldnet** from 1.2.0 on are documented here. The fo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-06
 
 ### Added
 
@@ -286,5 +286,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SHIELDNET_KDEV_FILE` was always refused as readable by group/other. Windows
   has no such mode bits, so its access is no longer checked there.
 
-[Unreleased]: https://github.com/shieldled/goshieldnet/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/shieldled/goshieldnet/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/shieldled/goshieldnet/releases/tag/v1.3.0
 [1.2.0]: https://github.com/shieldled/goshieldnet/releases/tag/v1.2.0

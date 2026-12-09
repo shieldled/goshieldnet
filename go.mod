@@ -4,10 +4,10 @@ go 1.26.5
 
 require (
 	github.com/hashicorp/mdns v1.0.7
-	github.com/miekg/dns v1.1.73
-	github.com/pierrec/lz4/v4 v4.1.34
-	github.com/xtaci/kcp-go/v5 v5.7.10
-	golang.org/x/crypto v0.59.0
+	github.com/miekg/dns v1.1.74
+	github.com/pierrec/lz4/v4 v4.1.35
+	github.com/xtaci/kcp-go/v5 v5.7.11
+	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.63.0
 )
 
